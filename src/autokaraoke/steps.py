@@ -7,13 +7,13 @@ progress through an optional ``log(message)`` callback.
 from __future__ import annotations
 
 import re
-import shutil
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from autokaraoke import config
-from autokaraoke.audio import probe_duration, require_ffmpeg, to_wav
-from autokaraoke.project import Project
+from autokaraoke.audio import probe_duration, probe_streams, require_ffmpeg, to_wav
+from autokaraoke.project import PROJECT_FILE, Project
 
 Log = Callable[[str], None]
 
@@ -35,44 +35,78 @@ def create_project(
     lang: str | None = None,
     log: Log = _noop,
 ) -> Project:
-    """Create a project folder from an audio file or a URL (if downloads are enabled)."""
+    """Create a project from local audio/video or a URL (if downloads are enabled)."""
     require_ffmpeg()
-    staging = out / ".staging"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
-
     proj = Project(source=source)
     if is_url(source):
         from autokaraoke.sources.youtube import download_audio
 
-        log(f"Downloading {source}")
-        src_file, info = download_audio(source, staging)
-        proj.title, proj.artist, proj.album = info.title, info.artist, info.album
-    else:
-        src_file = Path(source)
-        if not src_file.exists():
-            raise FileNotFoundError(source)
-        stem = src_file.stem
-        if " - " in stem:
-            proj.artist, proj.title = (s.strip() for s in stem.split(" - ", 1))
-        else:
-            proj.title = stem
+        out.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".staging-", dir=out) as staging:
+            log(f"Downloading {source}")
+            src_file, info = download_audio(source, Path(staging))
+            return _finish_project(proj, src_file, out, title or info.title,
+                                   artist or info.artist, album or info.album, lang, log)
 
+    src_file = Path(source)
+    if not src_file.exists():
+        raise FileNotFoundError(source)
+    src_file = src_file.resolve()
+    video, audio = probe_streams(src_file)
+    proj.source_file = str(src_file)
+    audio_index = None
+    if video is not None:
+        if audio is None or audio.start is None:
+            raise ValueError(f"No decodable audio stream to import: {src_file}")
+        audio_index = audio.index
+        proj.render["background_mode"] = "original"
+    stem = src_file.stem
+    if " - " in stem:
+        proj.artist, proj.title = (s.strip() for s in stem.split(" - ", 1))
+    else:
+        proj.title = stem
+
+    return _finish_project(proj, src_file, out, title, artist, album, lang, log, audio_index)
+
+
+def _finish_project(proj: Project, src_file: Path, out: Path, title: str | None,
+                    artist: str | None, album: str | None, lang: str | None, log: Log,
+                    audio_stream: int | None = None) -> Project:
     proj.title = title or proj.title
     proj.artist = artist or proj.artist
     proj.album = album or proj.album
     proj.language = lang or ""
 
     project_dir = out / proj.slug
-    project_dir.mkdir(parents=True, exist_ok=True)
-    proj.path = project_dir
-    log("Converting audio")
-    to_wav(src_file, project_dir / "full.wav")
-    shutil.rmtree(staging, ignore_errors=True)
     proj.audio_full = "full.wav"
-    proj.duration = probe_duration(project_dir / "full.wav")
-    proj.save()
+    full = project_dir / proj.audio_full
+    # mkdir reserves the name across processes before any project files are written.
+    try:
+        project_dir.mkdir(parents=True)
+    except FileExistsError:
+        raise FileExistsError(f"Project already exists: {project_dir}") from None
+
+    audio_installed = False
+    try:
+        log("Converting audio")
+        with TemporaryDirectory(prefix=".import-", dir=project_dir) as directory:
+            staged = Path(directory) / proj.audio_full
+            to_wav(src_file, staged, audio_stream=audio_stream)
+            proj.duration = probe_duration(staged)
+            staged.replace(full)
+            audio_installed = True
+        proj.save(project_dir)
+    except BaseException as exc:
+        try:
+            # The losing importer never reaches cleanup. Remove only our WAV
+            # and an empty reservation, and preserve a committed project.
+            if not (project_dir / PROJECT_FILE).exists():
+                if audio_installed:
+                    full.unlink(missing_ok=True)
+                project_dir.rmdir()
+        except OSError as cleanup_error:
+            exc.add_note(f"Could not clean up incomplete project {project_dir}: {cleanup_error}")
+        raise
     log(f"Project created in {project_dir}")
     return proj
 

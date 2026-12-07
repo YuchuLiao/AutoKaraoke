@@ -31,7 +31,7 @@ def log(msg: str) -> None:
 
 @app.command()
 def new(
-    source: Annotated[str, typer.Argument(help="Audio file, or a YouTube/YT Music URL")],
+    source: Annotated[str, typer.Argument(help="Audio or video file, or a YouTube/YT Music URL")],
     title: Annotated[Optional[str], typer.Option(help="Song title (guessed if omitted)")] = None,
     artist: Annotated[Optional[str], typer.Option()] = None,
     album: Annotated[Optional[str], typer.Option()] = None,
@@ -185,7 +185,7 @@ def render(
 
 @app.command()
 def run(
-    source: Annotated[str, typer.Argument(help="Audio file, or a YouTube/YT Music URL")],
+    source: Annotated[str, typer.Argument(help="Audio or video file, or a YouTube/YT Music URL")],
     title: Annotated[Optional[str], typer.Option()] = None,
     artist: Annotated[Optional[str], typer.Option()] = None,
     album: Annotated[Optional[str], typer.Option()] = None,

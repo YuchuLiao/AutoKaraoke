@@ -13,7 +13,7 @@
   <img src="docs/images/karaoke.gif" alt="Rendered karaoke: two lines taking turns, the sung part fills in amber and a ball bounces on each syllable">
 </p>
 
-AutoKaraoke takes an audio file and:
+AutoKaraoke takes an audio or video file and:
 
 1. finds the lyrics on [LRCLIB](https://lrclib.net) (or loads them from a file, or transcribes them
    from the vocals);
@@ -38,7 +38,8 @@ It runs locally on your computer: no account, no upload.
   fading in and out exactly on its syllables, and shows in the video in italics.
 - **Video style**: font, size, colours (sung, to sing, next line, backing, background), two lines
   taking turns or current + next, a bouncing ball on each syllable, countdown dots after long
-  pauses, a background image. The editor preview matches the video.
+  pauses, adjustable lyrics placement and a translucent lyrics background. Use a solid colour, an
+  image or a local video as the background.
 - **Multilingual**: syllable splitting for many languages, alignment in about 1100.
 
 ## Screenshots
@@ -92,8 +93,8 @@ you own.
 
 ## Making a karaoke
 
-1. **New…**: pick an audio file (MP3, FLAC, WAV, M4A, OGG…). Artist and title are guessed from the
-   file name (`Artist - Title.mp3`), and the lyrics are looked up on LRCLIB.
+1. **New…**: pick an audio file (MP3, FLAC, WAV, M4A, OGG…) or a video with audio (such as MP4 or
+   MKV). Artist and title are guessed from the file name, and the lyrics are looked up on LRCLIB.
 2. **Lyrics**, if nothing was found: load a `.lrc` / `.txt` file, or *Transcribe from vocals*.
 3. **Separate**: splits vocals and instrumental.
 4. **Auto-sync**: times every syllable. Blocks in yellow or red are the ones to check.
@@ -101,6 +102,35 @@ you own.
 6. **Render video**: choose the style and render. The video has switchable audio tracks: the
    instrumental (by default), the original and the vocals only. If you marked backing vocals, a
    *Karaoke* track with them comes first.
+
+### Rendering with a music video
+
+- New video projects start with **Original MV** selected. AutoKaraoke extracts the audio and
+  remembers the original file's location. If the video has moved, browse to it again in
+  **Render video**. Older projects keep their saved style. Select **Original MV** to use a reachable
+  original, or browse to it if the project only recorded a relative path.
+- **Other video** starts at the selected file's first frame and uses the project's own audio tracks.
+  **Solid color** and **Static image** are also available. Video backgrounds fit inside the canvas
+  with black padding when needed. Output defaults to 720p at 25 FPS. Choose 1080p in **Resolution**.
+- In **Style**, choose the lyrics position or use **Custom** to move the two-line region within the
+  canvas. The **Lyrics background** tab controls its colour, opacity, padding, width and when it is
+  shown. The preview shows the full lyrics canvas. Video backgrounds use a neutral preview colour.
+- Export follows the project's audio duration. The original MV's first frame fills any gap before
+  its picture starts, and its last frame holds if the picture ends early. Short audio tracks are
+  padded with silence. The output can be MKV or MP4.
+
+#### Known limitations
+
+- A gap in the original audio stream's presentation timestamps (PTS) can put the audio and video
+  out of sync in the export.
+- FFmpeg can keep retrying a corrupt static background image, leaving the render stuck.
+- Extremely long lyrics can be clipped when the renderer falls back to a different font.
+- The style preview and the export can differ in countdown dots, text shadows and glyph layout.
+  The **Always** lyrics background can slow preview redraws, and a restored video path may need
+  to be reselected if it was unavailable when the render dialog opened.
+- Force-quitting during import can leave an incomplete project folder behind.
+- Automatic line breaking for Chinese lyrics still needs improvement.
+- Audio-track detection and switching in the 麦动 KTV app have yet to be verified.
 
 Press **F1** in the app for all the shortcuts.
 
@@ -150,7 +180,8 @@ on Windows the app writes a log to `%APPDATA%\autokaraoke\autokaraoke.log`.
 
 ### Run from source
 
-Requires [uv](https://docs.astral.sh/uv/) and `ffmpeg` with libass in `PATH`. Works on Linux and
+Requires [uv](https://docs.astral.sh/uv/) and `ffmpeg` with libass in `PATH`. For video backgrounds,
+use FFmpeg 8.1 as included in the packaged app. Works on Linux and
 Windows, and should work on macOS (untested, no GPU acceleration).
 
 ```sh

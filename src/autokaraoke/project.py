@@ -9,6 +9,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 PROJECT_FILE = "project.akp.json"
 FORMAT_VERSION = 1
@@ -82,6 +83,8 @@ class Project:
     # Video style overrides (see export.ass.AssStyle); empty = defaults.
     render: dict = field(default_factory=dict)
     version: int = FORMAT_VERSION
+    # Absolute path of a local source as it was resolved at import.
+    source_file: str = field(default="", kw_only=True)
 
     # Not serialized: directory the project lives in.
     path: Path | None = field(default=None, repr=False, compare=False)
@@ -94,6 +97,13 @@ class Project:
         if not rel or self.path is None:
             return None
         return self.path / rel
+
+    def local_source(self) -> Path | None:
+        """Resolve only saved absolute references, including those in old projects."""
+        source = Path(self.source_file or self.source)
+        return source if source.is_absolute() else None
+
+
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -128,9 +138,17 @@ class Project:
             raise ValueError("project has no directory")
         self.path.mkdir(parents=True, exist_ok=True)
         out = self.path / PROJECT_FILE
-        tmp = out.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(out)
+        payload = json.dumps(self.to_dict(), ensure_ascii=False, indent=1)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path, prefix=".project-",
+                                suffix=".tmp", delete=False) as file:
+            tmp = Path(file.name)
+            try:
+                file.write(payload)
+                file.close()
+                tmp.replace(out)
+            finally:
+                file.close()
+                tmp.unlink(missing_ok=True)
         return out
 
     @classmethod
@@ -140,6 +158,19 @@ class Project:
         proj = cls.from_dict(json.loads(file.read_text(encoding="utf-8")))
         proj.path = file.parent
         return proj
+
+
+def protect_file(target: Path, *inputs: Path | None) -> Path:
+    """Check both path aliases and existing file identities before writing."""
+    resolved = target.resolve()
+    for source in inputs:
+        if source is None:
+            continue
+        if resolved == source.resolve() or (
+            resolved.exists() and source.exists() and resolved.samefile(source)
+        ):
+            raise ValueError(f"Cannot overwrite input or project resource: {target}")
+    return resolved
 
 
 def slugify(text: str) -> str:

@@ -20,10 +20,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QSlider,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from autokaraoke.export.ass import AssStyle, save_default_style
@@ -40,7 +43,25 @@ COLORS = (
     ("background_color", "Background"),
     ("ball_color", "Ball"),
 )
-RESOLUTIONS = (("1080p (1920×1080)", 1920, 1080), ("720p (1280×720)", 1280, 720))
+RESOLUTIONS = (("720p (1280×720)", 1280, 720), ("1080p (1920×1080)", 1920, 1080))
+VIDEO_FILES = "Video (*.mp4 *.mkv *.mov *.webm *.avi *.m4v);;All files (*)"
+
+
+def _combo(items, value) -> QComboBox:
+    widget = QComboBox()
+    for label, data in items:
+        widget.addItem(label, data)
+        if data == value:
+            widget.setCurrentIndex(widget.count() - 1)
+    return widget
+
+
+def _spin(value: int, maximum: int, suffix: str) -> QSpinBox:
+    widget = QSpinBox()
+    widget.setRange(0, maximum)
+    widget.setValue(value)
+    widget.setSuffix(suffix)
+    return widget
 
 
 class ColorButton(QPushButton):
@@ -74,7 +95,7 @@ class RenderDialog(QDialog):
         st = self._style
         v = QVBoxLayout(self)
 
-        self.preview = KaraokePreview()
+        self.preview = KaraokePreview(full_frame=True)
         self.preview.setMinimumHeight(200)
         self.preview.set_project(project)
         v.addWidget(self.preview, 1)
@@ -89,7 +110,10 @@ class RenderDialog(QDialog):
         row.addWidget(self.time_label)
         v.addLayout(row)
 
-        cols = QHBoxLayout()
+        tabs = QTabWidget()
+        style_page = QWidget()
+        cols = QHBoxLayout(style_page)
+        tabs.addTab(style_page, "Style")
         text_box = QGroupBox("Text")
         form = QFormLayout(text_box)
         self.font = QFontComboBox()
@@ -115,6 +139,14 @@ class RenderDialog(QDialog):
         self.ball.setChecked(st.ball)
         self.countdown = QCheckBox("Countdown dots after long pauses")
         self.countdown.setChecked(st.countdown)
+        self.lyrics_position = _combo(
+            (("Bottom", "bottom"), ("Top", "top"), ("Center", "center"), ("Custom", "custom")),
+            st.lyrics_position)
+        self.lyrics_offset = _spin(st.lyrics_offset, 100, "%")
+        self.lyrics_offset.setToolTip("0% is highest and 100% is lowest within the safe area")
+        position_row = QHBoxLayout()
+        position_row.addWidget(self.lyrics_position)
+        position_row.addWidget(self.lyrics_offset)
         form.addRow("Font", self.font)
         size_row = QHBoxLayout()
         size_row.addWidget(self.size)
@@ -123,6 +155,7 @@ class RenderDialog(QDialog):
         size_row.addWidget(self.outline)
         form.addRow("Size", size_row)
         form.addRow("Layout", self.layout_)
+        form.addRow("Position", position_row)
         form.addRow(self.ball)
         form.addRow(self.countdown)
         cols.addWidget(text_box, 3)
@@ -136,22 +169,62 @@ class RenderDialog(QDialog):
             grid.addWidget(QLabel(label), k % 4, (k // 4) * 2)
             grid.addWidget(btn, k % 4, (k // 4) * 2 + 1)
         cols.addWidget(color_box, 2)
-        v.addLayout(cols)
+        plate_page = QWidget()
+        plate_form = QFormLayout(plate_page)
+        tabs.addTab(plate_page, "Lyrics background")
+        self.lyrics_background = QCheckBox("Show lyrics background")
+        self.lyrics_background.setChecked(st.lyrics_background)
+        self.lyrics_background_color = ColorButton(st.lyrics_background_color, self._changed)
+        self.lyrics_opacity = _spin(st.lyrics_opacity, 100, "%")
+        self.lyrics_padding_x = _spin(st.lyrics_padding_x, 120, " px")
+        self.lyrics_padding_y = _spin(st.lyrics_padding_y, 120, " px")
+        self.lyrics_background_width = _combo(
+            (("Lyrics area", "lyrics"), ("Full width", "full")), st.lyrics_background_width)
+        self.lyrics_background_timing = _combo(
+            (("During lyrics", "during"), ("Always", "always")), st.lyrics_background_timing)
+        plate_form.addRow(self.lyrics_background)
+        plate_form.addRow("Colour", self.lyrics_background_color)
+        plate_form.addRow("Opacity", self.lyrics_opacity)
+        plate_form.addRow("Horizontal padding", self.lyrics_padding_x)
+        plate_form.addRow("Vertical padding", self.lyrics_padding_y)
+        plate_form.addRow("Coverage", self.lyrics_background_width)
+        plate_form.addRow("Display", self.lyrics_background_timing)
+        v.addWidget(tabs)
 
         out_box = QGroupBox("Video")
         form = QFormLayout(out_box)
+        self.background_mode = _combo(
+            (("Solid color", "solid"), ("Static image", "image"),
+             ("Original MV", "original"), ("Other video", "video")), st.background_kind)
+        form.addRow("Background", self.background_mode)
+        original = project.local_source()
+        self._original_path = str(original) if original else ""
         self.background = QLineEdit(st.background_image)
-        self.background.setPlaceholderText("none: plain background colour")
-        bg_row = QHBoxLayout()
-        bg_row.addWidget(self.background, 1)
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self._browse_background)
-        bg_row.addWidget(browse)
-        form.addRow("Background image", bg_row)
-        self.resolution = QComboBox()
-        for label, w, h in RESOLUTIONS:
-            self.resolution.addItem(label, (w, h))
-        self.resolution.setCurrentIndex(0 if st.height >= 1080 else 1)
+        self.original_video = QLineEdit(st.original_video or self._original_path)
+        self.background_video = QLineEdit(st.background_video)
+        self.original_video.setPlaceholderText("Select the original MV file")
+        self._video_form = form
+        self._background_rows = {}
+        for mode, label, field, file_filter in (
+            ("image", "Background image", self.background, "Images (*.png *.jpg *.jpeg *.webp)"),
+            ("original", "Original video", self.original_video, VIDEO_FILES),
+            ("video", "Background video", self.background_video, VIDEO_FILES),
+        ):
+            row = QHBoxLayout()
+            row.addWidget(field, 1)
+            browse = QPushButton("Browse…")
+            browse.clicked.connect(lambda checked=False, f=field, title=label, types=file_filter:
+                                   self._browse_background(f, title, types))
+            row.addWidget(browse)
+            form.addRow(label, row)
+            self._background_rows[mode] = row
+            field.textChanged.connect(self._changed)
+        self.media_status = QLabel()
+        self.media_status.setWordWrap(True)
+        form.addRow(self.media_status)
+        self.resolution = _combo(
+            ((label, (w, h)) for label, w, h in RESOLUTIONS),
+            (1920, 1080) if st.height >= 1080 else (1280, 720))
         form.addRow("Resolution", self.resolution)
         self.output = QLineEdit(str(output))
         out_row = QHBoxLayout()
@@ -176,11 +249,14 @@ class RenderDialog(QDialog):
         v.addWidget(buttons)
 
         self.font.currentFontChanged.connect(self._changed)
-        for w in (self.size, self.outline):
+        for w in (self.size, self.outline, self.lyrics_offset, self.lyrics_opacity,
+                  self.lyrics_padding_x, self.lyrics_padding_y):
             w.valueChanged.connect(self._changed)
-        for w in (self.bold, self.ball, self.countdown):
+        for w in (self.bold, self.ball, self.countdown, self.lyrics_background):
             w.toggled.connect(self._changed)
-        self.layout_.currentIndexChanged.connect(self._changed)
+        for w in (self.layout_, self.resolution, self.background_mode, self.lyrics_position,
+                  self.lyrics_background_width, self.lyrics_background_timing):
+            w.currentIndexChanged.connect(self._changed)
         self.time.valueChanged.connect(self._time_changed)
         self._changed()
         self._time_changed()
@@ -201,27 +277,63 @@ class RenderDialog(QDialog):
         for key, btn in self.colors.items():
             setattr(st, key, btn.color)
         st.background_image = self.background.text().strip()
+        mode = self.background_mode.currentData()
+        if self._style.background_mode != "auto" or mode != self._style.background_kind:
+            st.background_mode = mode
+        original = self.original_video.text().strip()
+        st.original_video = original if original != self._original_path else ""
+        st.background_video = self.background_video.text().strip()
+        st.lyrics_position = self.lyrics_position.currentData()
+        st.lyrics_offset = self.lyrics_offset.value()
+        st.lyrics_background = self.lyrics_background.isChecked()
+        st.lyrics_background_color = self.lyrics_background_color.color
+        st.lyrics_opacity = self.lyrics_opacity.value()
+        st.lyrics_padding_x = self.lyrics_padding_x.value()
+        st.lyrics_padding_y = self.lyrics_padding_y.value()
+        st.lyrics_background_width = self.lyrics_background_width.currentData()
+        st.lyrics_background_timing = self.lyrics_background_timing.currentData()
         st.width, st.height = self.resolution.currentData()
         return st
 
     def output_path(self) -> Path:
         return Path(self.output.text().strip())
 
+    def accept(self) -> None:
+        if self.media_status.text():
+            QMessageBox.warning(self, "Render video", self.media_status.text())
+            return
+        super().accept()
+
     # ---- slots ------------------------------------------------------------
 
     def _changed(self, *_args) -> None:
-        self.preview.set_style(self.style())
+        st = self.style()
+        for mode, row in self._background_rows.items():
+            self._video_form.setRowVisible(row, mode == st.background_kind)
+        self.colors["background_color"].setEnabled(st.background_kind == "solid")
+        self.lyrics_offset.setEnabled(st.lyrics_position == "custom")
+        for widget in (self.lyrics_background_color, self.lyrics_opacity, self.lyrics_padding_x,
+                       self.lyrics_padding_y, self.lyrics_background_width, self.lyrics_background_timing):
+            widget.setEnabled(st.lyrics_background)
+        text = ""
+        if st.background_kind in ("original", "video"):
+            path = Path((st.original_video or self._original_path)
+                        if st.background_kind == "original" else st.background_video)
+            if not path.is_absolute() or not path.is_file():
+                text = "Video unavailable. Use Browse to select the file."
+        self.media_status.setText(text)
+        self.media_status.setVisible(bool(text))
+        self.preview.set_style(st)
 
     def _time_changed(self) -> None:
         t = self.time.value() / 10
         self.time_label.setText(fmt_time(t))
         self.preview.set_time(t)
 
-    def _browse_background(self) -> None:
-        f, _ = QFileDialog.getOpenFileName(self, "Background image", self.background.text(),
-                                           "Images (*.png *.jpg *.jpeg *.webp)")
+    def _browse_background(self, field: QLineEdit, title: str, file_filter: str) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, title, field.text(), file_filter)
         if f:
-            self.background.setText(f)
+            field.setText(f)
 
     def _browse_output(self) -> None:
         f, _ = QFileDialog.getSaveFileName(self, "Render video", self.output.text(), "Video (*.mkv *.mp4)")
@@ -230,7 +342,6 @@ class RenderDialog(QDialog):
 
     def _save_default(self) -> None:
         st = self.style()
-        st.background_image = ""  # specific to a song
         path = save_default_style(st)
         self.btn_default.setText("Saved as default ✓")
         self.btn_default.setToolTip(str(path))

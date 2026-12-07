@@ -57,7 +57,7 @@ class NewProjectDialog(QDialog):
         form = QFormLayout(self)
         row = QHBoxLayout()
         self.source = QLineEdit()
-        placeholder = "Audio file"
+        placeholder = "Audio or video file"
         if config.download_enabled():
             placeholder += " or YouTube / YT Music URL"
         self.source.setPlaceholderText(placeholder)
@@ -85,7 +85,8 @@ class NewProjectDialog(QDialog):
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Choose audio", "", "Audio (*.mp3 *.flac *.wav *.m4a *.ogg *.opus *.aac *.mp4 *.mkv)"
+            self, "Choose audio or video", "",
+            "Media (*.mp3 *.flac *.wav *.m4a *.ogg *.opus *.aac *.mp4 *.mkv *.mov *.webm *.avi *.m4v);;All files (*)"
         )
         if path:
             self.source.setText(path)

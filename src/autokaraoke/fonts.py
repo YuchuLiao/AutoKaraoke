@@ -11,6 +11,7 @@ import struct
 import subprocess
 from functools import lru_cache
 from pathlib import Path
+from unicodedata import east_asian_width
 
 
 @lru_cache(maxsize=32)
@@ -103,5 +104,6 @@ class TextMeasure:
 
     def width(self, text: str) -> float:
         if self._font is None:
-            return len(text) * self.size * 0.55  # rough average for Latin text
+            return sum(self.size if east_asian_width(c) in ("W", "F") else self.size * 0.55
+                       for c in text)
         return self._font.getlength(text) / 10

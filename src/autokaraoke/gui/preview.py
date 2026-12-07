@@ -8,11 +8,13 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from autokaraoke.export.ass import (
     PLAY_W,
+    PLAY_H,
     AssStyle,
     ball_at,
     ball_radius,
     fit_scale,
     line_ball,
+    lyrics_plates,
     pieces,
     project_style,
     schedule,
@@ -37,12 +39,13 @@ def current_line_index(project: Project, t: float) -> int:
 
 
 class KaraokePreview(QWidget):
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, *, full_frame: bool = False):
         super().__init__(parent)
         self.project: Project | None = None
         self.style_: AssStyle = AssStyle()
         self._measure: TextMeasure | None = None
         self.t = 0.0
+        self.full_frame = full_frame
         self.setMinimumHeight(130)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
@@ -71,20 +74,33 @@ class KaraokePreview(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QColor(8, 8, 12))
         # Show the band of the video frame that holds the lyrics, as large as it fits.
-        top = st.upper_y - st.size * 2.0
-        band_h = st.lower_y + st.size * 0.4 - top
+        top = 0 if self.full_frame else max(0, slot_y(st, 0) - st.size * 2.7)
+        bottom = PLAY_H if self.full_frame else min(PLAY_H, slot_y(st, 1) + st.size * 0.5)
+        band_h = bottom - top
         k = min(self.width() / PLAY_W, self.height() / band_h)
         ox = (self.width() - PLAY_W * k) / 2
         oy = (self.height() - band_h * k) / 2 - top * k
-        p.fillRect(QRectF(ox, oy + top * k, PLAY_W * k, band_h * k), QColor(st.background_color))
-        if not self.project or not self.project.lines or self._measure is None:
+        canvas = QRectF(ox, oy + top * k, PLAY_W * k, band_h * k)
+        background = st.background_color if st.background_kind == "solid" else "#5C6168"
+        p.fillRect(canvas, QColor(background))
+        if not self.project or self._measure is None:
             return
+        p.setClipRect(canvas)
         p.translate(ox, oy)
         p.scale(k, k)
         t = self.t
-        for pl in schedule(self.project, st):
-            if pl.show <= t < pl.end:
-                self._draw_line(p, pl, t)
+        places = schedule(self.project, st)
+        active = [pl for pl in places if pl.show <= t < pl.end]
+        plate_places = active if st.lyrics_background_timing == "during" else places
+        for plate in lyrics_plates(self.project, plate_places, st, self._measure):
+            if plate.start <= round(t * 100) < plate.end:
+                x0, y0, x1, y1 = plate.box
+                color = QColor(st.lyrics_background_color)
+                color.setAlpha(round(st.lyrics_opacity * 255 / 100))
+                p.fillRect(QRectF(x0, y0, x1 - x0, y1 - y0), color)
+                break
+        for pl in active:
+            self._draw_line(p, pl, t)
 
     def _draw_line(self, p: QPainter, pl, t: float) -> None:
         st, m = self.style_, self._measure
@@ -92,7 +108,7 @@ class KaraokePreview(QWidget):
         backing = line.backing
         ps = pieces(line, backing)
         full = "".join(text for text, _, _ in ps)
-        scale = fit_scale(m.width(full))
+        scale = fit_scale(m.width(full), st)
         font = QFont(st.font)
         font.setPixelSize(max(1, round(m.em * scale)))
         font.setBold(st.bold)

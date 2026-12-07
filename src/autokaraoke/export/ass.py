@@ -13,6 +13,7 @@ are shared with the editor preview, so the preview matches the video.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from autokaraoke.project import Line, Project
 PLAY_W, PLAY_H = 1920, 1080  # ASS coordinate system; libass scales it to the video size
 SIDE_MARGIN = 60
 LAYOUTS = ("alternate", "scroll")
+BACKGROUND_MODES = ("auto", "solid", "image", "original", "video")
 
 
 @dataclass
@@ -46,8 +48,26 @@ class AssStyle:
     countdown: bool = True  # dots counting down to the first line after a long pause
     countdown_gap: float = 5.0  # pause length (s) that triggers it
     countdown_dots: int = 3  # one dot disappears per second
-    width: int = 1920  # video size
-    height: int = 1080
+    width: int = 1280  # video size, independent of the ASS coordinate system
+    height: int = 720
+    background_mode: str = "auto"  # infer image or colour for old styles
+    original_video: str = ""  # replacement selected for this project
+    background_video: str = ""
+    lyrics_position: str = "bottom"
+    lyrics_offset: int = 80  # percentage of the available vertical travel
+    lyrics_background: bool = False
+    lyrics_background_color: str = "#000000"
+    lyrics_opacity: int = 50
+    lyrics_padding_x: int = 28
+    lyrics_padding_y: int = 16
+    lyrics_background_width: str = "lyrics"
+    lyrics_background_timing: str = "during"
+
+    @property
+    def background_kind(self) -> str:
+        if self.background_mode == "auto":
+            return "image" if self.background_image else "solid"
+        return self.background_mode
 
     @property
     def upper_y(self) -> int:
@@ -70,6 +90,18 @@ class AssStyle:
                     pass
         if st.layout not in LAYOUTS:
             st.layout = "alternate"
+        if st.background_mode not in BACKGROUND_MODES:
+            st.background_mode = "auto"
+        if st.lyrics_position not in ("top", "center", "bottom", "custom"):
+            st.lyrics_position = "bottom"
+        if st.lyrics_background_width not in ("full", "lyrics"):
+            st.lyrics_background_width = "lyrics"
+        if st.lyrics_background_timing not in ("during", "always"):
+            st.lyrics_background_timing = "during"
+        st.lyrics_offset = min(100, max(0, st.lyrics_offset))
+        st.lyrics_opacity = min(100, max(0, st.lyrics_opacity))
+        st.lyrics_padding_x = min(120, max(0, st.lyrics_padding_x))
+        st.lyrics_padding_y = min(120, max(0, st.lyrics_padding_y))
         return st
 
 
@@ -85,13 +117,22 @@ def default_style() -> AssStyle:
         data = json.loads(default_style_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = None
-    return AssStyle.from_dict(data if isinstance(data, dict) else None)
+    st = AssStyle.from_dict(data if isinstance(data, dict) else None)
+    st.original_video = st.background_video = ""
+    if st.background_mode in ("original", "video"):
+        st.background_mode = "auto"
+    return st
 
 
 def save_default_style(st: AssStyle) -> Path:
     path = default_style_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(st.to_dict(), indent=1), encoding="utf-8")
+    data = st.to_dict()
+    for field_name in ("background_image", "original_video", "background_video"):
+        data[field_name] = ""
+    if st.background_mode in ("image", "original", "video"):
+        data["background_mode"] = "auto"
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
     return path
 
 
@@ -201,24 +242,52 @@ def schedule(project: Project, st: AssStyle) -> list[Placement]:
 
 
 def slot_y(st: AssStyle, slot: int) -> int:
-    return st.upper_y if slot == 0 else st.lower_y
+    gap = st.lower_y - st.upper_y
+    padding = st.lyrics_padding_y if st.lyrics_background else 0
+    edge = math.ceil(st.outline + st.shadow + padding + 8)
+    above = st.size * 1.1
+    if st.ball:
+        above = max(above, st.size * 1.32 + 2 * ball_radius(st) + 4)
+    if st.countdown:
+        above = max(above, (2.65 if st.ball else 1.8) * st.size)
+    first = min(PLAY_H - edge, math.ceil(gap + above) + edge)
+    last = PLAY_H - edge
+    center = round((PLAY_H + gap + st.size) / 2)
+    if not first <= center <= last:
+        center = (first + last) // 2
+    anchors = {
+        "top": first,
+        "center": center,
+        "bottom": st.lower_y,
+        "custom": round(first + (last - first) * st.lyrics_offset / 100),
+    }
+    lower = max(first, min(last, anchors[st.lyrics_position]))
+    return lower - gap if slot == 0 else lower
 
 
-def fit_scale(width: float) -> float:
+def fit_scale(width: float, st: AssStyle | None = None) -> float:
     """Shrink factor for a line wider than the screen."""
-    room = PLAY_W - 2 * SIDE_MARGIN
+    margin = SIDE_MARGIN
+    if st:
+        padding = st.lyrics_padding_x if st.lyrics_background else 0
+        # Include the ball's lead-in to the left of the first syllable.
+        ball_margin = st.size * 0.4 + ball_radius(st) if st.ball else 0
+        margin = max(margin, st.outline + st.shadow + max(padding, ball_margin) + 4)
+    room = PLAY_W - 2 * margin
     return min(1.0, room / width) if width > 0 else 1.0
 
 
-def syllable_starts(line: Line, measure, parens: bool = False) -> tuple[list[float], float, float]:
+def syllable_starts(line: Line, measure, parens: bool = False,
+                    style: AssStyle | None = None) -> tuple[list[float], float, float]:
     """x where each syllable of a centred line begins, its left edge and scale (ASS pixels).
 
     The ball lands there, where the colour fill of the syllable starts.
     """
     ps = pieces(line, parens)
     full = "".join(t for t, _, _ in ps)
-    scale = fit_scale(measure.width(full))
-    left = PLAY_W / 2 - measure.width(full) * scale / 2
+    width = measure.width(full)
+    scale = fit_scale(width, style)
+    left = PLAY_W / 2 - width * scale / 2
     starts, prefix = [], ""
     for text, _, _ in ps:
         starts.append(left + measure.width(prefix) * scale)
@@ -265,7 +334,7 @@ def ball_keyframes(xs: list[float], starts: list[float], ends: list[float], heig
 
 def line_ball(line: Line, measure, placement: Placement, st: AssStyle):
     """Ball keyframes and landing height for a sung line, or None."""
-    xs, left, scale = syllable_starts(line, measure)
+    xs, left, scale = syllable_starts(line, measure, style=st)
     timed = [(x, s.start, s.end) for x, s in zip(xs, line.syllables())
              if s.start is not None and s.end is not None]
     if not timed:
@@ -332,7 +401,79 @@ def _countdowns(project: Project, places: list[Placement], st: AssStyle) -> list
     return events
 
 
-def build_ass(project: Project, style: AssStyle | None = None, measure=None) -> str:
+@dataclass(frozen=True)
+class LyricsPlate:
+    start: int  # ASS centiseconds
+    end: int
+    box: tuple[int, int, int, int]  # left, top, right, bottom in ASS pixels
+
+
+def lyrics_plates(project: Project, places: list[Placement], st: AssStyle, measure,
+                  duration: float | None = None) -> list[LyricsPlate]:
+    if not st.lyrics_background or not st.lyrics_opacity:
+        return []
+    outlines = st.outline + st.shadow
+    boxes = []
+    for pl in places:
+        line = project.lines[pl.line]
+        width = measure.width("".join(text for text, _, _ in pieces(line, line.backing)))
+        scale = fit_scale(width, st)
+        y = slot_y(st, pl.slot)
+        boxes.append((width * scale, y - 1.1 * st.size * scale, y))
+
+    def box_for(indices) -> tuple[int, int, int, int]:
+        regions = [boxes[i] for i in indices]
+        if not regions:
+            regions = [(PLAY_W / 2, slot_y(st, 0) - 1.1 * st.size, slot_y(st, 1))]
+        width = max(r[0] for r in regions)
+        left = 0 if st.lyrics_background_width == "full" else max(
+            0, math.floor((PLAY_W - width) / 2 - st.lyrics_padding_x - outlines))
+        padding_y = st.lyrics_padding_y + outlines
+        top = max(0, math.floor(min(r[1] for r in regions) - padding_y))
+        bottom = min(PLAY_H, math.ceil(max(r[2] for r in regions) + padding_y))
+        return left, top, PLAY_W - left, bottom
+
+    if st.lyrics_background_timing == "always":
+        length = duration if duration is not None else (
+            project.duration or max((pl.end for pl in places), default=0))
+        end = math.ceil(length * 100)
+        return [LyricsPlate(0, end, box_for(range(len(places))))] if end > 0 else []
+
+    # Match ASS timing quantization and draw one rectangle across all visible slots.
+    changes: dict[int, list[tuple[int, bool]]] = {}
+    for i, pl in enumerate(places):
+        start, end = round(pl.show * 100), round(pl.end * 100)
+        if start < end:
+            changes.setdefault(start, []).append((i, True))
+            changes.setdefault(end, []).append((i, False))
+    times = sorted(changes)
+    active: set[int] = set()
+    plates: list[LyricsPlate] = []
+    for start, end in zip(times, times[1:]):
+        for index, visible in changes[start]:
+            if visible:
+                active.add(index)
+            else:
+                active.discard(index)
+        if active:
+            box = box_for(active)
+            if plates and plates[-1].box == box and plates[-1].end == start:
+                plates[-1] = LyricsPlate(plates[-1].start, end, box)
+            else:
+                plates.append(LyricsPlate(start, end, box))
+    return plates
+
+
+def _plate_event(plate: LyricsPlate, st: AssStyle) -> str:
+    x0, y0, x1, y1 = plate.box
+    color = ass_color(st.lyrics_background_color, round(255 * (100 - st.lyrics_opacity) / 100))
+    return (f"Dialogue: 0,{ass_time(plate.start / 100)},{ass_time(plate.end / 100)},"
+            f"Plate,,0,0,0,,{{\\an7\\pos(0,0)\\bord0\\shad0\\1a&H{color[2:4]}&"
+            f"\\1c&H{color[4:]}&\\p1}}m {x0} {y0} l {x1} {y0} {x1} {y1} {x0} {y1}{{\\p0}}")
+
+
+def build_ass(project: Project, style: AssStyle | None = None, measure=None,
+              *, duration: float | None = None) -> str:
     st = style or project_style(project)
     if measure is None:
         from autokaraoke.fonts import TextMeasure
@@ -345,7 +486,7 @@ def build_ass(project: Project, style: AssStyle | None = None, measure=None) -> 
         line = project.lines[pl.line]
         backing = line.backing
         full = "".join(t for t, _, _ in pieces(line, backing))
-        scale = fit_scale(measure.width(full))
+        scale = fit_scale(measure.width(full), st)
         y = slot_y(st, pl.slot)
         pos = f"\\pos({PLAY_W // 2},{y})"
         if scale < 1.0:
@@ -396,13 +537,23 @@ Style: Next,{st.font},{st.size},{nxt},{nxt},{outline},{shade},{bold},0,0,0,100,1
 Style: Ball,{st.font},{st.size},{ball_c},{ball_c},{outline},{shade},0,0,0,0,100,100,0,0,1,{max(1.0, st.outline / 2)},0,5,0,0,0,1
 Style: Countdown,{st.font},{st.size // 2},{sung},{sung},{outline},{shade},{bold},0,0,0,100,100,0,0,1,{st.outline / 2},0,2,40,40,0,1
 Style: Title,{st.font},{st.size * 3 // 2},{unsung},{unsung},{outline},{shade},{bold},0,0,0,100,100,0,0,1,{st.outline},{st.shadow},5,40,40,0,1
+Style: Plate,{st.font},{st.size},{unsung},{unsung},{outline},{shade},0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+    plates = lyrics_plates(project, places, st, measure, duration)
+    if plates:
+        # Reserve layer zero for the background, keeping the original event order.
+        lyrics = []
+        for event in events:
+            layer, fields = event.removeprefix("Dialogue: ").split(",", 1)
+            lyrics.append(f"Dialogue: {int(layer) + 1},{fields}")
+        events = [_plate_event(plate, st) for plate in plates] + lyrics
     return header + "\n".join(events) + "\n"
 
 
-def write_ass(project: Project, path: Path, style: AssStyle | None = None) -> Path:
-    path.write_text(build_ass(project, style), encoding="utf-8")
+def write_ass(project: Project, path: Path, style: AssStyle | None = None,
+              *, duration: float | None = None) -> Path:
+    path.write_text(build_ass(project, style, duration=duration), encoding="utf-8")
     return path
